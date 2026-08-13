@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.jsonl
+*.bits
+*.log
+srtp_key.bin

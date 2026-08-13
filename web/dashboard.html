@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PLKG Reconciliation — Live</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel2:#1c2230; --line:#2a3040;
+    --fg:#e6edf3; --dim:#8b98a9; --dimmer:#5a6577;
+    --red:#ff6b6b; --green:#3fd08a; --amber:#f0b429; --blue:#58a6ff; --violet:#a78bfa;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;
+  }
+  @media (prefers-color-scheme:light){
+    :root{ --bg:#f6f8fa; --panel:#fff; --panel2:#f0f3f6; --line:#d6dde6;
+           --fg:#1c2128; --dim:#5a6577; --dimmer:#8b98a9; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}
+  .wrap{max-width:1180px;margin:0 auto;padding:18px 16px 40px}
+
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+  h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+  .pill{font:600 11px/1 var(--mono);padding:5px 9px;border-radius:999px;
+        border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  .pill.live{color:var(--green);border-color:var(--green)}
+  .pill.fail{color:var(--red);border-color:var(--red)}
+  .pill.wait{color:var(--amber);border-color:var(--amber)}
+  .note{color:var(--dim);font-size:12px;margin:0 0 16px}
+
+  .steps{display:flex;gap:6px;margin:14px 0 18px;flex-wrap:wrap}
+  .step{flex:1 1 130px;min-width:120px;padding:8px 10px;border-radius:8px;
+        border:1px solid var(--line);background:var(--panel);
+        font:600 11px/1.3 var(--mono);color:var(--dimmer)}
+  .step.done{color:var(--fg);border-color:var(--blue)}
+  .step.done b{color:var(--blue)}
+  .step b{display:block;font-size:10px;margin-bottom:3px;color:var(--dimmer)}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;
+        padding:14px 16px;margin-bottom:14px}
+  .card h2{font:600 12px/1 var(--mono);letter-spacing:.6px;text-transform:uppercase;
+           color:var(--dim);margin:0 0 12px}
+  .row{display:flex;gap:22px;flex-wrap:wrap;align-items:baseline}
+  .stat{min-width:105px}
+  .stat .k{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:.5px}
+  .stat .v{font:600 18px/1.2 var(--mono);margin-top:2px}
+  .v.red{color:var(--red)} .v.green{color:var(--green)}
+  .v.amber{color:var(--amber)} .v.blue{color:var(--blue)}
+
+  /* bit grid: 64 columns, one cell per key bit */
+  .gridwrap{overflow-x:auto;margin-top:12px}
+  .grid{display:grid;grid-template-columns:repeat(64,1fr);gap:2px;min-width:560px}
+  .b{aspect-ratio:1;border-radius:2px;background:var(--panel2);
+     transition:background .35s ease, transform .35s ease}
+  .b.diff{background:var(--red)}
+  .b.fixed{background:var(--green)}
+  .b.pop{transform:scale(1.45)}
+  .legend{display:flex;gap:16px;margin-top:10px;font-size:11px;color:var(--dim);
+          flex-wrap:wrap;align-items:center}
+  .sw{display:inline-block;width:10px;height:10px;border-radius:2px;
+      vertical-align:-1px;margin-right:5px}
+  .toggle{margin-left:auto;display:flex;gap:6px}
+  .toggle button{font:600 11px var(--mono);padding:5px 10px;border-radius:6px;
+    border:1px solid var(--line);background:var(--panel2);color:var(--dim);cursor:pointer}
+  .toggle button.on{color:var(--fg);border-color:var(--blue)}
+
+  code,.mono{font-family:var(--mono)}
+  .hex{font:11px/1.7 var(--mono);color:var(--dim);word-break:break-all;
+       background:var(--panel2);padding:9px 11px;border-radius:6px;margin-top:8px}
+  .banner{padding:9px 12px;border-radius:7px;font:600 12px var(--mono);margin-top:12px}
+  .banner.ok{background:rgba(63,208,138,.12);color:var(--green);
+             border:1px solid rgba(63,208,138,.35)}
+  .banner.bad{background:rgba(255,107,107,.12);color:var(--red);
+              border:1px solid rgba(255,107,107,.35)}
+  .banner.info{background:rgba(88,166,255,.10);color:var(--blue);
+               border:1px solid rgba(88,166,255,.3)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;font:12px var(--mono);
+      color:var(--dim);margin-top:10px}
+  .kv b{color:var(--fg);font-weight:600}
+  .fp{font:700 15px var(--mono);letter-spacing:.5px}
+  footer{color:var(--dimmer);font-size:11px;margin-top:22px;text-align:center}
+  .empty{color:var(--dim);font-size:13px;padding:8px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>PLKG Reconciliation</h1>
+    <span class="pill" id="status">connecting…</span>
+    <span class="pill" id="link">—</span>
+    <span class="pill" id="feed">—</span>
+  </header>
+  <p class="note" id="observerNote"></p>
+  <div id="mismatchBanner"></div>
+
+  <div class="steps" id="steps"></div>
+
+  <div class="card">
+    <h2>1 · Keys before reconciliation</h2>
+    <div class="row" id="keyStats"></div>
+    <div class="gridwrap"><div class="grid" id="grid"></div></div>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--panel2)"></i>agree</span>
+      <span><i class="sw" style="background:var(--red)"></i>disagree (Alice ≠ Bob)</span>
+      <span><i class="sw" style="background:var(--green)"></i>corrected by RS</span>
+      <span class="toggle">
+        <button id="btnBefore" class="on">before</button>
+        <button id="btnAfter">after</button>
+      </span>
+    </div>
+    <div id="exactBanner"></div>
+  </div>
+
+  <div class="card">
+    <h2>2 · What crossed the wire — Alice → Bob</h2>
+    <div class="row" id="wireStats"></div>
+    <div class="hex" id="parityHex"></div>
+    <div class="banner info" id="noKeyBanner">
+      no key material transmitted — parity is a function of Alice’s key alone
+    </div>
+    <div class="kv" id="leakKv"></div>
+  </div>
+
+  <div class="card">
+    <h2>3 · Reed–Solomon decode — Bob</h2>
+    <div class="row" id="decodeStats"></div>
+    <div id="decodeBanner"></div>
+  </div>
+
+  <div class="card">
+    <h2>4 · Confirm &amp; amplify</h2>
+    <div class="kv" id="ampKv"></div>
+    <div id="ampBanner"></div>
+  </div>
+
+  <div class="card" id="srtpCard" style="display:none">
+    <h2>5 · SRTP key</h2>
+    <div class="kv" id="srtpKv"></div>
+    <div id="srtpBanner"></div>
+  </div>
+
+  <footer>
+    monitoring view — reads event logs, takes no part in the protocol ·
+    <span id="updated"></span>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let showAfter = false, autoFlip = true, lastSig = "", cells = [];
+
+$("btnBefore").onclick = () => { showAfter = false; autoFlip = false; sync(); };
+$("btnAfter").onclick  = () => { showAfter = true;  autoFlip = false; sync(); };
+
+function pill(el, text, cls){ el.textContent = text; el.className = "pill" + (cls ? " " + cls : ""); }
+function stat(k, v, cls){ return `<div class="stat"><div class="k">${k}</div>
+  <div class="v ${cls||""}">${v}</div></div>`; }
+
+function buildGrid(n){
+  const g = $("grid");
+  g.innerHTML = "";
+  cells = [];
+  for (let i = 0; i < n; i++){
+    const d = document.createElement("div");
+    d.className = "b";
+    d.title = "bit " + i;
+    g.appendChild(d);
+    cells.push(d);
+  }
+}
+
+let S = null;
+function sync(){
+  if (!S) return;
+  const k = S.keys || {}, d = S.decode || {};
+  const diff = k.diff || [], fixed = d.flipped || [];
+  cells.forEach(c => { c.className = "b"; });
+  const set = showAfter ? fixed : diff;
+  const cls = showAfter ? "b fixed" : "b diff";
+  set.forEach(i => { if (cells[i]) cells[i].className = cls; });
+  $("btnBefore").className = showAfter ? "" : "on";
+  $("btnAfter").className  = showAfter ? "on" : "";
+}
+
+function render(s){
+  S = s;
+
+  // ---- status pills
+  if (s.outcome === true)       pill($("status"), "RECONCILED", "live");
+  else if (s.outcome === false) pill($("status"), "FAILED", "fail");
+  else if (s.stage > 0)         pill($("status"), "in progress…", "wait");
+  else                          pill($("status"), "waiting for exchange", "wait");
+
+  const p = s.params || {};
+  pill($("link"), p.N ? `RS(${p.N},${p.K}) Z=${p.Z} S=${p.S} T=${p.T}` : "—");
+
+  const f = s.feed || {};
+  if (f.bob_remote && f.last_pull_ok === false)
+    pill($("feed"), "bob feed: unreachable", "fail");
+  else if (f.last_pull_age !== null && f.last_pull_age !== undefined)
+    pill($("feed"), `bob feed ${f.last_pull_age}s ago`);
+  else pill($("feed"), s.bob_present ? "bob feed: local" : "bob feed: none");
+
+  $("observerNote").textContent = s.observer
+    ? "Observer view — shows both keys side by side. Neither Alice nor Bob can see this; it is assembled from two local event logs, never from the wire."
+    : (s.stage ? "Single-side view — run both roles with --events for the full picture."
+               : "No exchange recorded yet. Run ./run_exchange.sh");
+
+  // stale-file guard: the two logs must describe the SAME exchange
+  $("mismatchBanner").innerHTML = s.streams_mismatched
+    ? `<div class="banner bad">Alice's and Bob's logs are from <b>different
+       exchanges</b> (confirmation tags differ). Cross-side comparisons are
+       suppressed — one of the files is stale. Re-run ./run_exchange.sh.</div>`
+    : "";
+
+  // ---- stepper
+  const names = ["keys", "parity sent", "rs decode", "confirm", "srtp key"];
+  $("steps").innerHTML = names.map((n, i) =>
+    `<div class="step ${s.stage > i ? "done" : ""}"><b>${i + 1}</b>${n}</div>`).join("");
+
+  // ---- 1: keys
+  const k = s.keys || {};
+  if (k.keys_withheld){
+    $("keyStats").innerHTML = stat("key length", (k.nbits ?? "—") + " b") +
+      stat("bit vectors", "withheld", "amber");
+    $("exactBanner").innerHTML =
+      `<div class="banner info">--no-event-keys was set: counts only, no bit map.</div>`;
+  } else if (k.diff){
+    $("keyStats").innerHTML =
+      stat("key length", k.nbits + " b") +
+      stat("disagreement", k.diff.length + " bits", "red") +
+      stat("BDR", k.bdr.toFixed(4), k.bdr > 0.05 ? "red" : "green") +
+      stat("symbol errors", `${k.symbol_errors} / ${p.K ?? "—"}`,
+           (p.T != null && k.symbol_errors > p.T) ? "red" : "amber") +
+      stat("correctable", "T = " + (p.T ?? "—"), "blue");
+    if (cells.length !== k.nbits) buildGrid(k.nbits);
+    if (s.decode && s.decode.exact_match === true)
+      $("exactBanner").innerHTML = `<div class="banner ok">RS flipped exactly the
+        positions that disagreed — it located every error without being told where.</div>`;
+    else if (s.decode && s.decode.exact_match === false)
+      $("exactBanner").innerHTML = `<div class="banner bad">Mismatch: RS flipped
+        ${(s.decode.flipped||[]).length}, actual disagreement ${k.diff.length}.</div>`;
+    else $("exactBanner").innerHTML = "";
+  } else {
+    $("keyStats").innerHTML = `<div class="empty">Waiting for both sides…</div>`;
+    $("exactBanner").innerHTML = "";
+  }
+
+  // ---- 2: wire
+  const w = s.wire || {};
+  $("wireStats").innerHTML = w.parity_hex ?
+      stat("parity", (w.symbols ?? "—") + " sym") +
+      stat("parity bits", w.parity_bits ?? "—") +
+      stat("on the socket", (w.wire_bytes ?? "—") + " B", "blue") +
+      stat("key bytes sent", "0", "green")
+    : `<div class="empty">No offer yet…</div>`;
+  if (w.parity_hex){
+    const h = w.parity_hex.match(/.{1,2}/g) || [];
+    $("parityHex").textContent = h.slice(0, 64).join(" ") + (h.length > 64 ? " …" : "");
+    $("parityHex").style.display = "";
+    $("noKeyBanner").style.display = "";
+    $("leakKv").innerHTML =
+      `<span>confirmation tag</span><b>${w.tag || "—"}</b>` +
+      `<span>public bits total</span><b>${w.public_bits ?? "—"}</b>` +
+      `<span>residual entropy Z(K−S)</span><b>${w.residual_entropy_bits ?? "—"} bits</b>` +
+      `<span>paper's Z(K−T) rule</span><b>${w.paper_rule ?? "—"}</b>`;
+  } else {
+    $("parityHex").style.display = "none";
+    $("noKeyBanner").style.display = "none";
+    $("leakKv").innerHTML = "";
+  }
+
+  // ---- 3: decode
+  const d = s.decode || {};
+  if (d.decoded !== null && d.decoded !== undefined){
+    $("decodeStats").innerHTML =
+      stat("decoded", d.decoded ? "yes" : "no", d.decoded ? "green" : "red") +
+      stat("symbols fixed", d.symbols_corrected ?? "—", "amber") +
+      stat("bits flipped", d.bits_changed ?? "—", "amber");
+    $("decodeBanner").innerHTML = d.error
+      ? `<div class="banner bad">${d.error}</div>` : "";
+  } else {
+    $("decodeStats").innerHTML = `<div class="empty">Not yet decoded…</div>`;
+    $("decodeBanner").innerHTML = "";
+  }
+
+  // ---- 4: confirm + amplify
+  const c = s.confirm || {}, a = s.amplify || {};
+  $("ampKv").innerHTML =
+    `<span>tag verified</span><b style="color:${c.confirmed ? "var(--green)" :
+      (c.confirmed === false ? "var(--red)" : "var(--dim)")}">${
+      c.confirmed === true ? "YES" : c.confirmed === false ? "NO" : "—"}</b>` +
+    `<span>alice SHA3-512</span><b>${a.alice ? a.alice.slice(0,48) + "…" : "—"}</b>` +
+    `<span>bob SHA3-512</span><b>${a.bob ? a.bob.slice(0,48) + "…" : "—"}</b>`;
+  $("ampBanner").innerHTML = a.match === true
+    ? `<div class="banner ok">digests identical — both sides hold the same key</div>`
+    : a.match === false ? `<div class="banner bad">digests differ</div>` : "";
+
+  // ---- 5: srtp
+  const r = s.srtp || {};
+  if (r.alice || r.bob){
+    $("srtpCard").style.display = "";
+    $("srtpKv").innerHTML =
+      `<span>alice</span><b class="fp">${r.alice || "—"}</b>` +
+      `<span>bob</span><b class="fp">${r.bob || "—"}</b>` +
+      (r.rotate_alice ? `<span>rotate</span><b>${r.rotate_alice}</b>` : "");
+    $("srtpBanner").innerHTML = r.match === true
+      ? `<div class="banner ok">SRTP keys match — the stream will decrypt.
+         Derived independently on two hosts; never transmitted.</div>`
+      : r.match === false ? `<div class="banner bad">SRTP keys differ</div>` : "";
+  } else $("srtpCard").style.display = "none";
+
+  $("updated").textContent = "updated " + new Date().toLocaleTimeString();
+
+  // auto-flip to "after" once a decode lands, so the correction is visible
+  const sig = JSON.stringify([k.diff ? k.diff.length : -1, d.flipped ? d.flipped.length : -1, s.outcome]);
+  if (sig !== lastSig){
+    lastSig = sig;
+    if (autoFlip && d.flipped && d.flipped.length){
+      showAfter = false; sync();
+      setTimeout(() => { if (autoFlip){ showAfter = true; sync(); } }, 1100);
+      return;
+    }
+  }
+  sync();
+}
+
+async function poll(){
+  try{
+    const r = await fetch("/api/state", {cache: "no-store"});
+    render(await r.json());
+  } catch(e){
+    pill($("status"), "server unreachable", "fail");
+  }
+}
+poll();
+setInterval(poll, 700);
+</script>
+</body>
+</html>
