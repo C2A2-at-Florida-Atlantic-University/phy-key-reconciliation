@@ -238,6 +238,60 @@ from a previous run merges silently and the view renders a confident, wrong
 picture — diffs against the wrong key, an outcome from a different exchange.
 Found while testing exactly that.
 
+### Rolling captures
+
+```bash
+./run_exchange.sh --repeat 20              # 20 exchanges
+./run_exchange.sh --repeat 0 --interval 30 # continuous, one every 30 s
+./run_exchange.sh --repeat 10 --bdr 0.085  # sweep a specific BDR
+./run_exchange.sh --repeat 20 --reset      # start a fresh history
+```
+
+Each round is a **fresh pair of processes**, not a long-lived Alice. That is
+deliberate: `alice.py` builds its offer once, so a persistent Alice would serve
+an identical key to every peer — a rotation demo that rotates nothing while
+looking perfect. The per-round key comes from `SEED + round`, so keys genuinely
+differ; the ~1 s launch cost is nothing beside SRTP's own ~1.5 s rekey gap.
+
+Output, one line per exchange plus a running summary:
+
+```
+  [  6] ok   BDR 0.0859  sym 30/64 (T=31)  key 0f00d541c76a
+        rolling: RR 0.50 (3/6)  BDR mean 0.08594  distinct keys 3/3
+  [  7] FAIL BDR 0.0859  sym 35/64 (T=31)  key -
+        rolling: RR 0.43 (3/7)  BDR mean 0.08594  distinct keys 3/3
+
+  rolling summary over 10 exchanges
+    reconciliation rate  RR = 0.400  (4/10)
+    distinct SRTP keys   4/4
+    every exchange produced a distinct key
+```
+
+`RR` is the paper's `RRij` — the fraction of exchanges where both parties end up
+holding the same key, directly comparable to its Table I. Measured over the air:
+
+| BDR | RR (10 exchanges) | note |
+|---|---|---|
+| 0.029 | 1.00 | comfortably inside the radius |
+| 0.070 | 1.00 | symbol errors 25–31 against T=31 — right at the edge |
+| 0.086 | 0.40 | every success had `sym ≤ 31`, every failure `sym ≥ 33` |
+
+That last row is the code radius discriminating exactly as theory says it should.
+
+**The repeated-key guard.** A rotation that reinstalls the same key each round
+would look perfect and rotate nothing, so `rolling_stats()` tracks distinct keys
+and both the CLI and dashboard shout if one repeats. Verified to fire on repeats,
+not merely to stay quiet when things are fine. When `--srtp-out` is not used
+there is no fingerprint, so the key identity falls back to the amplified digest
+— otherwise the guard would silently do nothing, which is exactly the failure it
+exists to catch.
+
+History goes to `/tmp/plkg_history.jsonl` (one JSON record per exchange),
+written by the **driver**, not by Alice or Bob: neither participant can compute
+the true BDR, since neither holds the other's key, so having one of them record
+it would misrepresent who knows what. Numbering resumes across invocations, so a
+second run continues the series rather than restarting at 1.
+
 ### Desktop launchers
 
 Three trusted `.desktop` files, double-clickable:
@@ -245,6 +299,7 @@ Three trusted `.desktop` files, double-clickable:
 | Launcher | Does |
 |---|---|
 | **PLKG Run Exchange** | preflights the gNB/UE/route, runs one exchange over 5G |
+| **PLKG Rolling Capture** | continuous exchanges, one every 30 s, with rolling RR |
 | **PLKG Dashboard (Web)** | starts the server, opens the browser |
 | **PLKG Reconciliation Observer** | terminal anatomy view, watch mode |
 

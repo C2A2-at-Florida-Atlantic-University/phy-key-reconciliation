@@ -29,7 +29,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from state import build_state  # noqa: E402
+from state import build_full  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE = os.path.join(HERE, "web", "dashboard.html")
@@ -92,7 +92,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             with _lock:
                 try:
-                    st = build_state(_cfg["alice"], _cfg["bob_local"])
+                    st = build_full(_cfg["alice"], _cfg["bob_local"],
+                                    _cfg.get("history"))
                 except Exception as exc:                    # never 500 the poller
                     st = {"error": f"{type(exc).__name__}: {exc}",
                           "updated": time.time(), "stage": 0}
@@ -123,6 +124,8 @@ def main():
                     default="192.168.1.52:/tmp/plkg_bob_events.jsonl",
                     help="pull Bob's events from the UE host (set empty to disable)")
     ap.add_argument("--bob-local-cache", default="/tmp/.plkg_bob_events_web.jsonl")
+    ap.add_argument("--history", default="/tmp/plkg_history.jsonl",
+                    help="rolling history written by run_exchange.sh")
     ap.add_argument("--port", type=int, default=8778)
     ap.add_argument("--host", default="127.0.0.1",
                     help="bind address; localhost by default because the event "
@@ -131,6 +134,7 @@ def main():
     args = ap.parse_args()
 
     _cfg["alice"] = args.alice
+    _cfg["history"] = args.history
     if args.bob:
         _cfg["bob_local"] = args.bob
         _cfg["bob_remote"] = None
@@ -147,6 +151,7 @@ def main():
     print(f"    alice events : {_cfg['alice']}")
     print(f"    bob events   : {_cfg.get('bob_remote') or _cfg['bob_local']}"
           f"{'  (pulled every %.1fs)' % args.pull_interval if _cfg.get('bob_remote') else ''}")
+    print(f"    history      : {_cfg['history']}")
     print(f"    monitoring only -- takes no part in the protocol")
     print(f"    ctrl-c to stop")
     try:

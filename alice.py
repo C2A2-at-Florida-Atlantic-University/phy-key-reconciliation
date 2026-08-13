@@ -83,6 +83,16 @@ def main() -> int:
     ev.emit_key("key_loaded", key,
                 source="file" if args.key_file else f"demo-seed:{args.demo_seed}")
 
+    if not args.once:
+        # The offer is built once, below, and reused for every peer -- so in
+        # loop mode every Bob receives the SAME key. That is fine for testing
+        # the transport and fatal for a rotation demo, where it would install
+        # an identical key each round while looking like it worked. Rolling
+        # mode therefore uses one --once process per exchange (see
+        # run_exchange.sh --repeat), which also varies the key per round.
+        print("  [warn] without --once the same key is served to every peer; "
+              "use run_exchange.sh --repeat for rotation")
+
     offer = P.alice_offer(key, args.Z, args.S)
     my_final = P.amplify(key, args.Z)
     parity = bytes.fromhex(offer["parity_hex"])

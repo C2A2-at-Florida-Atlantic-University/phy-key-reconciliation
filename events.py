@@ -92,6 +92,47 @@ class EventLog:
         self.close()
 
 
+def append_history(path: str, record: dict) -> None:
+    """Append one summary record per exchange, for rolling statistics.
+
+    Deliberately a SEPARATE file from the per-run event streams. Those are
+    truncated on each run precisely so a stale prefix cannot merge into the
+    anatomy view; history needs the opposite behaviour, so it gets its own file
+    rather than compromising either.
+
+    Written by the driver (run_exchange.sh), not by Alice or Bob. The driver is
+    an observer with both event logs in hand -- neither party can compute the
+    true BDR, since neither holds the other's key, so having a participant
+    write it would be a lie about who knows what.
+    """
+    rec = dict(record)
+    rec.setdefault("t", time.time())
+    with open(path, "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+        fh.flush()
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def read_history(path: str, limit: int | None = None):
+    recs = []
+    try:
+        with open(path) as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    recs.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except FileNotFoundError:
+        return []
+    return recs[-limit:] if limit else recs
+
+
 def read_events(path: str):
     """Read a complete event file. Tolerates a torn final line, which happens
     when the viewer reads while the writer is mid-flush."""

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 
-from events import read_events
+from events import read_events, read_history
 
 
 def _by_event(events):
@@ -149,4 +149,73 @@ def build_state(alice_path, bob_path):
     if sA or sB:                                stage = 5
     if st["outcome"] is not None:                stage = max(stage, 5)
     st["stage"] = stage
+    return st
+
+
+def summarize(st: dict, exchange: int | None = None) -> dict:
+    """Compact record of one exchange, for history.jsonl."""
+    k, d, w = st.get("keys", {}), st.get("decode", {}), st.get("wire", {})
+    a = st.get("amplify") or {}
+    srtp = (st.get("srtp") or {}).get("alice") or (st.get("srtp") or {}).get("bob")
+    # Identity of the key produced this round. Prefer the SRTP fingerprint, but
+    # fall back to the amplified digest: without --srtp-out there is no
+    # fingerprint, and the "did the key actually change?" guard would silently
+    # do nothing -- which is exactly the failure it exists to catch.
+    key_id = srtp or ((a.get("alice") or a.get("bob") or "")[:16] or None)
+    return {
+        "exchange": exchange,
+        "reconciled": st.get("outcome"),
+        "bdr": k.get("bdr"),
+        "diff_bits": len(k["diff"]) if k.get("diff") is not None else None,
+        "symbol_errors": k.get("symbol_errors"),
+        "symbols_corrected": d.get("symbols_corrected"),
+        "decoded": d.get("decoded"),
+        "exact_match": d.get("exact_match"),
+        "wire_bytes": w.get("wire_bytes"),
+        "srtp": key_id,
+        "key_id_source": "srtp" if srtp else ("digest" if key_id else None),
+        "srtp_match": (st.get("srtp") or {}).get("match"),
+        "exchange_id": st.get("exchange_id"),
+        "error": (d.get("error") or st.get("error")),
+        "T": (st.get("params") or {}).get("T"),
+        "K": (st.get("params") or {}).get("K"),
+    }
+
+
+def rolling_stats(history: list) -> dict:
+    """Reconciliation rate and BDR distribution across exchanges.
+
+    RR here is defined as the paper's RRij: the fraction of exchanges in which
+    both parties end up holding the same key.
+    """
+    n = len(history)
+    if not n:
+        return {"n": 0}
+    ok = [h for h in history if h.get("reconciled") is True]
+    bdrs = [h["bdr"] for h in history if isinstance(h.get("bdr"), (int, float))]
+    fps = [h.get("srtp") for h in history if h.get("srtp")]
+    # a rotation that installs the same key every round is not a rotation --
+    # this is the guard against a convincing-looking fake
+    distinct = len(set(fps))
+    return {
+        "n": n,
+        "reconciled": len(ok),
+        "rr": round(len(ok) / n, 4),
+        "bdr_mean": round(sum(bdrs) / len(bdrs), 5) if bdrs else None,
+        "bdr_min": round(min(bdrs), 5) if bdrs else None,
+        "bdr_max": round(max(bdrs), 5) if bdrs else None,
+        "keys_seen": len(fps),
+        "keys_distinct": distinct,
+        "keys_all_distinct": (distinct == len(fps)) if fps else None,
+    }
+
+
+def build_full(alice_path, bob_path, history_path=None, history_limit=200):
+    st = build_state(alice_path, bob_path)
+    if history_path:
+        hist = read_history(history_path, limit=history_limit)
+        st["history"] = hist
+        st["rolling"] = rolling_stats(hist)
+    else:
+        st["history"], st["rolling"] = [], {"n": 0}
     return st

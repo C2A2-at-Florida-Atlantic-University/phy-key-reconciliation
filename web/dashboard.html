@@ -81,6 +81,15 @@
   .fp{font:700 15px var(--mono);letter-spacing:.5px}
   footer{color:var(--dimmer);font-size:11px;margin-top:22px;text-align:center}
   .empty{color:var(--dim);font-size:13px;padding:8px 0}
+
+  /* rolling tape: one bar per exchange, height = symbol errors vs radius */
+  .tape{display:flex;align-items:flex-end;gap:2px;height:64px;margin-top:12px;
+        overflow-x:auto;padding-bottom:2px}
+  .tape .ex{flex:0 0 9px;min-width:9px;border-radius:2px 2px 0 0;
+            background:var(--green);opacity:.85;transition:opacity .15s}
+  .tape .ex.fail{background:var(--red)}
+  .tape .ex:hover{opacity:1}
+  .tline{position:relative}
 </style>
 </head>
 <body>
@@ -139,6 +148,18 @@
     <h2>5 · SRTP key</h2>
     <div class="kv" id="srtpKv"></div>
     <div id="srtpBanner"></div>
+  </div>
+
+  <div class="card" id="rollCard" style="display:none">
+    <h2>Rolling — across exchanges</h2>
+    <div class="row" id="rollStats"></div>
+    <div class="tape" id="tape"></div>
+    <div class="legend">
+      <span><i class="sw" style="background:var(--green)"></i>reconciled</span>
+      <span><i class="sw" style="background:var(--red)"></i>failed</span>
+      <span style="color:var(--dimmer)">newest on the right · hover for detail</span>
+    </div>
+    <div id="rollBanner"></div>
   </div>
 
   <footer>
@@ -311,6 +332,39 @@ function render(s){
          Derived independently on two hosts; never transmitted.</div>`
       : r.match === false ? `<div class="banner bad">SRTP keys differ</div>` : "";
   } else $("srtpCard").style.display = "none";
+
+  // ---- rolling: reconciliation rate across exchanges (the paper's RRij)
+  const roll = s.rolling || {}, hist = s.history || [];
+  if (roll.n){
+    $("rollCard").style.display = "";
+    const rrCls = roll.rr >= 0.8 ? "green" : roll.rr >= 0.5 ? "amber" : "red";
+    $("rollStats").innerHTML =
+      stat("exchanges", roll.n) +
+      stat("RR", roll.rr.toFixed(2), rrCls) +
+      stat("reconciled", `${roll.reconciled}/${roll.n}`) +
+      stat("BDR mean", roll.bdr_mean ?? "—") +
+      stat("distinct keys", `${roll.keys_distinct}/${roll.keys_seen}`,
+           roll.keys_all_distinct === false ? "red" : "green");
+
+    // bar height = symbol errors relative to the code radius, so the T
+    // threshold is visible as the level where bars flip red
+    const T = (s.params && s.params.T) || 31;
+    $("tape").innerHTML = hist.map(h => {
+      const se = h.symbol_errors ?? 0;
+      const pct = Math.max(6, Math.min(100, (se / (T * 1.6)) * 100));
+      const ok = h.reconciled === true;
+      const title = `#${h.exchange}  ${ok ? "reconciled" : "FAILED"}` +
+        `\nBDR ${h.bdr ?? "?"}  symbol errors ${se}/${h.K ?? "?"} (T=${h.T ?? T})` +
+        (h.srtp ? `\nkey ${h.srtp}` : "") + (h.error ? `\n${h.error}` : "");
+      return `<div class="ex${ok ? "" : " fail"}" style="height:${pct}%" title="${title}"></div>`;
+    }).join("");
+
+    $("rollBanner").innerHTML = roll.keys_all_distinct === false
+      ? `<div class="banner bad">A key repeated across exchanges — the stream is
+         not actually rotating. Check that the per-round key source changes.</div>`
+      : (roll.n >= 3 && roll.keys_all_distinct
+         ? `<div class="banner ok">Every exchange produced a distinct key.</div>` : "");
+  } else $("rollCard").style.display = "none";
 
   $("updated").textContent = "updated " + new Date().toLocaleTimeString();
 
