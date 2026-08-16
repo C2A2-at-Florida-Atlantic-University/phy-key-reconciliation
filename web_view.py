@@ -205,13 +205,14 @@ _video = {"flowing": False, "kbps": 0, "readers": 0, "path": None, "ready": Fals
 # desync (relay one key behind, or holding a stale pid) is a real failure that
 # has silently killed the stream more than once.
 _keys = {"dgx_file": None, "ue_file": None, "relay_loaded": None,
-         "match": None, "relay_synced": None, "note": None, "injected": None}
+         "match": None, "relay_synced": None, "note": None, "injected": None,
+         "dgx_file16": None}
 
 
-def _fp(path):
+def _fp(path, n=4):
     try:
         with open(path, "rb") as fh:
-            return fh.read(4).hex()
+            return fh.read(n).hex()
     except Exception:
         return None
 
@@ -220,6 +221,7 @@ def key_poller(dgx_key, ue_host, ue_key, relay_log, interval=4.0):
     import subprocess as sp
     while True:
         d = _fp(dgx_key)
+        d16 = _fp(dgx_key, 16)
         u = None
         try:
             r = sp.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
@@ -257,7 +259,8 @@ def key_poller(dgx_key, ue_host, ue_key, relay_log, interval=4.0):
         elif d and loaded and d != loaded:
             note = ("relay is using a DIFFERENT key than the file -- it never "
                     "reloaded (stale pid, or a rotation it missed)")
-        _keys.update(injected=bad, dgx_file=d, ue_file=u, relay_loaded=loaded,
+        _keys.update(injected=bad, dgx_file=d, dgx_file16=d16,
+                     ue_file=u, relay_loaded=loaded,
                      match=(d == u) if (d and u) else None,
                      relay_synced=(d == loaded) if (d and loaded) else None,
                      note=note)

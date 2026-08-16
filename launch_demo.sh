@@ -72,6 +72,8 @@ reconcile() {
         a_extra="--rotate-pid $DGX_DEMO/receiver.pid"
         b_extra="--rotate-pid $UE_DEMO/sender.pid"
     fi
+    local KEY_BEFORE
+    KEY_BEFORE=$(sha256sum "$DGX_DEMO/srtp_key.bin" 2>/dev/null | cut -d' ' -f1)
     rm -f /tmp/plkg_alice_events.jsonl /tmp/launch_alice.log
     "$PY" -u alice.py --host "$ALICE_ADDR" --port "$PORT" \
         --demo-seed "$seed" --bits "$BITS" --once \
@@ -93,14 +95,22 @@ reconcile() {
     local brc=${PIPESTATUS[0]}
     wait $apid 2>/dev/null; local arc=$?
 
-    # A bare reconciliation rewrites the key file. If the relay is already
-    # running it keeps the OLD key in memory and silently publishes nothing --
-    # indistinguishable from the bad-key test, but by accident. Resync it.
-    if [ -z "$rot" ] && [ -f "$DGX_DEMO/receiver.pid" ] \
+    # A bare reconciliation that SUCCEEDS rewrites the key file, and a running
+    # relay would keep the old key in memory and silently publish nothing -- so
+    # resync it, but ONLY if the key actually changed. A FAILED reconciliation
+    # writes no key (alice.py installs only on success); signalling the relay
+    # then restarts its pipeline for nothing, dropping the stream for ~2 s with
+    # no key change behind it. That artifact made "force reconcile fail" look
+    # like it was breaking the video, which is precisely what it does not do.
+    if [ -z "$rot" ] \
+       && [ "$KEY_BEFORE" != "$(sha256sum "$DGX_DEMO/srtp_key.bin" 2>/dev/null | cut -d' ' -f1)" ] \
+       && [ -f "$DGX_DEMO/receiver.pid" ] \
        && kill -0 "$(cat "$DGX_DEMO/receiver.pid" 2>/dev/null)" 2>/dev/null; then
         kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null \
-            && dim "  relay was running -- signalled it to reload the new key"
+            && dim "  key changed -- signalled the relay to reload"
         sleep 3
+    elif [ -z "$rot" ]; then
+        dim "  key unchanged -- relay left alone (no needless stream blip)"
     fi
 
     local dh uh
@@ -188,29 +198,41 @@ case "${1:-}" in
         dim "  browser may need a moment to re-attach"
         exit 0 ;;
     --bad-key)
-        hdr "negative test: injecting a WRONG key into the relay"
+        # Toggle, not a timed cycle. A 20 s window that closes by itself is
+        # useless when you want to STOP and explain what is on screen -- so the
+        # wrong key stays until it is explicitly restored.
+        if [ -f /tmp/plkg_badkey.json ]; then
+            hdr "restoring the correct key"
+            [ -f /tmp/good_key.bin ] || { red "  /tmp/good_key.bin missing"; exit 1; }
+            cp /tmp/good_key.bin "$DGX_DEMO/srtp_key.bin"
+            kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
+            rm -f /tmp/plkg_badkey.json
+            sleep 8
+            kb=$(bitrate 4)
+            [ "$kb" -gt 100 ] && grn "  correct key restored, video back: $kb kbit/s" \
+                              || red "  restored, but video has not returned ($kb kbit/s)"
+            exit 0
+        fi
+        hdr "injecting a WRONG key at the relay"
+        [ -f "$DGX_DEMO/receiver.pid" ] || { red "  relay not running"; exit 1; }
         cp "$DGX_DEMO/srtp_key.bin" /tmp/good_key.bin
         GOOD=$(xxd -p -l4 /tmp/good_key.bin)
+        GOOD16=$(xxd -p -l16 /tmp/good_key.bin | tr -d '\n')
         "$PY" -c "import os;open('$DGX_DEMO/srtp_key.bin','wb').write(os.urandom(46))"
         BAD=$(xxd -p -l4 "$DGX_DEMO/srtp_key.bin")
-        # leave a breadcrumb the dashboard can read, so the injected key is
-        # visible for comparison rather than vanishing when it is restored
-        printf '{"good":"%s","bad":"%s","t":%s}\n' "$GOOD" "$BAD" "$(date +%s)" \
+        BAD16=$(xxd -p -l16 "$DGX_DEMO/srtp_key.bin" | tr -d '\n')
+        printf '{"good":"%s","bad":"%s","good16":"%s","bad16":"%s","t":%s}\n' \
+            "$GOOD" "$BAD" "$GOOD16" "$BAD16" "$(date +%s)" \
             > /tmp/plkg_badkey.json
         grn "  correct key: $GOOD"
         red "  injected:    $BAD   <-- wrong"
         kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
-        dim "  holding the wrong key for ${BADKEY_HOLD}s so the effect is visible…"
-        sleep "$BADKEY_HOLD"
-        yel "  with the wrong key: $(path_state)"
-        dim "  srtpdec authenticates zero packets, so no H264 track is ever published"
-        dim "  note the relay still logs 'pipeline PLAYING' -- it cannot tell"
-        cp /tmp/good_key.bin "$DGX_DEMO/srtp_key.bin"
-        kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
-        rm -f /tmp/plkg_badkey.json
         sleep 8
-        kb=$(bitrate 4)
-        [ "$kb" -gt 100 ] && grn "  key restored, video back: $kb kbit/s" || red "  did not recover ($kb kbit/s)"
+        yel "  $(path_state)"
+        dim "  srtpdec authenticates zero packets, so no H264 track is published"
+        dim "  the relay still logs 'pipeline PLAYING' -- it cannot tell"
+        printf '\n'
+        grn "  The wrong key STAYS until you press the button again to restore it."
         exit 0 ;;
     --fail-reconcile)
         # Distinct from --bad-key. This runs a REAL exchange whose BDR exceeds

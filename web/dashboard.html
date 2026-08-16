@@ -75,9 +75,9 @@
   .keyrow{margin-bottom:9px}
   .klbl{display:block;font:600 10px var(--mono);color:var(--dim);
         margin-bottom:3px;letter-spacing:.4px}
-  .b.one{background:#9fb4d4}
+  .b.one{background:#7d9bff}
   .grid{display:grid;grid-template-columns:repeat(64,1fr);gap:1px;min-width:480px}
-  .b{height:9px;border-radius:1px;background:#39415a;
+  .b{height:13px;border-radius:1px;background:#232838;
      transition:background .3s ease}
   .b.diff{background:var(--red)}
   .b.fixed{background:var(--green)}
@@ -112,6 +112,13 @@
       color:var(--dim);margin-top:9px}
   .kv b{color:var(--fg);font-weight:600;word-break:break-all}
   .fp{font:700 14px var(--mono);letter-spacing:.5px}
+  .bytes{display:flex;gap:2px;margin:3px 0 9px;flex-wrap:wrap}
+  .byte{font:600 9.5px var(--mono);padding:3px 4px;border-radius:2px;
+        background:#232838;color:#9fb4d4;min-width:22px;text-align:center}
+  .byte.bad{background:rgba(255,107,107,.22);color:var(--red)}
+  .byte.good{background:rgba(63,208,138,.18);color:var(--green)}
+  .byterow{margin-bottom:4px}
+  .byterow .klbl{margin-bottom:2px}
 
   .tape{display:flex;align-items:flex-end;gap:2px;height:56px;margin-top:10px;
         overflow-x:auto;padding-bottom:2px}
@@ -139,12 +146,12 @@
   <div class="controls">
     <button class="act go"     id="btnLaunch" data-act="launch">Launch demo</button>
     <button class="act"        id="btnRotate" data-act="rotate">Rotate key</button>
-    <button class="act danger" id="btnBad"    data-act="bad-key">Wrong-key test</button>
+    <button class="act danger" id="btnBad"    data-act="bad-key">Simulate eavesdropper</button>
     <button class="act danger" id="btnFail"   data-act="fail-reconcile">Force reconcile fail</button>
     <button class="act danger" id="btnStop"   data-act="stop">Stop demo</button>
     <button class="act danger" id="btnAbort"  data-act="abort" style="display:none">■ Abort</button>
     <span class="ctlnote">
-      Wrong-key → breaks video DECRYPTION; reconciliation is untouched<br>
+      Simulate eavesdropper → relay gets a random key; shows what Eve sees<br>
       Force reconcile fail → BDR past the code radius; RS genuinely cannot decode
     </span>
     <div class="joblog" id="joblog"></div>
@@ -161,18 +168,22 @@
     </div>
 
     <div class="card">
-      <h2>This exchange</h2>
+      <h2>1 · Key agreement <span class="tag">Alice &harr; Bob, over the air</span></h2>
       <div class="steps" id="steps"></div>
       <div class="row" id="keyStats"></div>
       <div class="gridwrap">
-        <div class="keyrow"><span class="klbl">Alice (gNB)</span>
+        <div class="keyrow"><span class="klbl" id="lblA">Alice (gNB)</span>
           <div class="grid" id="gridA"></div></div>
         <div class="keyrow"><span class="klbl" id="lblB">Bob (UE) — as measured</span>
           <div class="grid" id="gridB"></div></div>
       </div>
+      <p style="font-size:11px;color:var(--dim);margin:8px 0 0">
+        Alice's row is her key — blue/dark are her 1s and 0s, with nothing to
+        flag. Red and green appear only on Bob's row: red where his measurement
+        disagreed, green once RS corrected those same positions.</p>
       <div class="legend">
-        <span><i class="sw" style="background:#39415a"></i>bit = 0</span>
-        <span><i class="sw" style="background:#9fb4d4"></i>bit = 1</span>
+        <span><i class="sw" style="background:#232838"></i>bit = 0</span>
+        <span><i class="sw" style="background:#7d9bff"></i>bit = 1</span>
         <span><i class="sw" style="background:var(--red)"></i>differs from Alice</span>
         <span><i class="sw" style="background:var(--green)"></i>corrected to match</span>
         <span class="toggle">
@@ -205,7 +216,13 @@
   </div>
 
   <div class="card">
-    <h2>Keys in use <span class="tag" id="keytag">—</span></h2>
+    <h2>2 · Video encryption <span class="tag" id="keytag">—</span></h2>
+    <p style="font-size:11px;color:var(--dim);margin:0 0 10px">
+      The agreed key from panel 1 is hashed (SHA3-512) into the 46-byte SRTP key
+      below. <b>Wrong-key test</b> replaces this derived key only — panel 1 is
+      untouched, because no exchange happens. <b>Force reconcile fail</b> is the
+      opposite: it breaks panel 1, and Alice and Bob never agree at all.</p>
+    <div id="injectedView"></div>
     <div class="kv" id="liveKeyKv"></div>
     <div id="liveKeyBanner"></div>
     <div class="kv" id="srtpKv" style="margin-top:14px"></div>
@@ -388,9 +405,13 @@ function sync(){
     else if (showAfter && b[i] !== a[i]) cls = "b fixed";
     cellsB[i].className = cls;
   }
+  const ones = str => (str.match(/1/g) || []).length;
+  $("lblA").textContent =
+    `Alice (gNB) — ${a.length} bits, ${ones(a)} ones  [BUILD v3]`;
   $("lblB").textContent = showAfter
-    ? "Bob (UE) — after RS correction, now identical to Alice"
-    : "Bob (UE) — as measured, before reconciliation";
+    ? `Bob (UE) — after RS, ${ones(corr || a)} ones — identical to Alice`
+    : `Bob (UE) — as measured, ${ones(b)} ones, ${
+        [...a].filter((c,i)=>c!==b[i]).length} differ`;
   $("btnBefore").className = showAfter ? "" : "on";
   $("btnAfter").className  = showAfter ? "on" : "";
 }
@@ -437,6 +458,10 @@ function render(s){
   // Abort is the escape hatch: it is the ONE control that stays live while an
   // action runs, so a hung Launch never leaves the UI with nothing clickable.
   const busy = !!job.running;
+  // reflect the toggle state, so the button says what it will actually do
+  const injected = !!(s.keys_live || {}).injected;
+  $("btnBad").textContent = injected ? "Restore correct key" : "Simulate eavesdropper";
+  $("btnBad").className = "act " + (injected ? "go" : "danger");
   document.querySelectorAll("button.act").forEach(b => {
     if (b.dataset.act === "abort"){
       b.style.display = busy ? "" : "none";
@@ -487,6 +512,12 @@ function render(s){
       $("exactBanner").innerHTML = `<div class="banner bad">Mismatch: flipped
         ${(d.flipped||[]).length}, actual ${k.diff.length}.</div>`;
     else $("exactBanner").innerHTML = "";
+    if ((s.keys_live || {}).injected){
+      $("exactBanner").innerHTML +=
+        `<div class="banner info">A wrong key is injected — see panel 2 below for
+         the actual bytes. This exchange still succeeded: Alice and Bob agreed.
+         To make them genuinely disagree, use <b>Force reconcile fail</b>.</div>`;
+    }
   } else {
     $("keyStats").innerHTML = `<div class="empty">Waiting for both sides…</div>`;
     $("exactBanner").innerHTML = "";
@@ -547,6 +578,25 @@ function render(s){
     ? `<b class="fp" style="color:${ref && v !== ref ? "var(--red)" : "var(--fg)"}">${v}</b>`
     : "<b>—</b>";
   const inj = lk.injected;
+
+  // Show the two keys as byte strips rather than pointing at another panel.
+  // Every byte differs when a random key is injected, which is the point --
+  // it is not a near-miss, it is unrelated key material.
+  const strip = (hex, cls) => hex
+    ? `<div class="bytes">${(hex.match(/../g) || [])
+        .map(b => `<span class="byte ${cls}">${b}</span>`).join("")}</div>`
+    : "";
+  $("injectedView").innerHTML = inj
+    ? `<div class="byterow"><span class="klbl" style="color:var(--green)">
+         correct key — derived from the agreed key in panel 1 (first 16 of 46 bytes)
+       </span>${strip(inj.good16 || inj.good, "good")}</div>
+       <div class="byterow"><span class="klbl" style="color:var(--red)">
+         INJECTED key — random, what the relay is decrypting with now
+       </span>${strip(inj.bad16 || inj.bad, "bad")}</div>`
+    : (lk.dgx_file16
+       ? `<div class="byterow"><span class="klbl">SRTP key in use (first 16 of 46 bytes)</span>
+          ${strip(lk.dgx_file16, "")}</div>` : "");
+
   $("liveKeyKv").innerHTML =
     (inj ? `<span style="color:var(--red)">INJECTED (wrong)</span>` +
            `<b class="fp" style="color:var(--red)">${inj.bad}</b>` +
