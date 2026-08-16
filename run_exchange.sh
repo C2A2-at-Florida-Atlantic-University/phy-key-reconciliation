@@ -38,6 +38,12 @@ PY="${PY:-/home/caai/sionna-rk/env/bin/python}"
 [ -x "$PY" ] || PY=python3
 
 HISTORY="${HISTORY:-/tmp/plkg_history.jsonl}"
+# --rotate-video makes each round install its key into the SRTP demo and signal
+# the local GStreamer process, so a rolling run continuously rekeys the live
+# stream. Each side signals only ITS OWN process -- no key crosses the network.
+ROTATE_VIDEO=0
+DGX_DEMO="${DGX_DEMO:-/home/caai/sionna-rk/plkg_video_demo}"
+UE_DEMO="${UE_DEMO:-\$HOME/plkg_video_demo}"
 KEY_A=""; KEY_B=""; BDR="0.03"; REPEAT=1; INTERVAL=5; RESET_HISTORY=0
 
 while [ $# -gt 0 ]; do
@@ -47,6 +53,7 @@ while [ $# -gt 0 ]; do
         --repeat)   REPEAT="${2:?}"; shift 2 ;;        # 0 = run forever
         --interval) INTERVAL="${2:?}"; shift 2 ;;
         --reset)    RESET_HISTORY=1; shift ;;
+        --rotate-video) ROTATE_VIDEO=1; shift ;;
         --bdr)      BDR="${2:?}"; shift 2 ;;
         -h|--help)  sed -n '2,32p' "$0"; exit 0 ;;
         *)          BDR="$1"; shift ;;                 # bare number = BDR
@@ -92,6 +99,17 @@ esac
 # --- run
 [ "$RESET_HISTORY" = "1" ] && { rm -f "$HISTORY"; dim "  history reset"; }
 
+if [ "$ROTATE_VIDEO" = "1" ]; then
+    # rotating into a demo that is not running would silently write keys nobody
+    # reads, and every round would look like a success
+    if [ ! -f "$DGX_DEMO/receiver.pid" ] || \
+       ! kill -0 "$(cat "$DGX_DEMO/receiver.pid" 2>/dev/null)" 2>/dev/null; then
+        red "  --rotate-video needs the video demo running (./launch_demo.sh)"
+        exit 1
+    fi
+    dim "  --rotate-video: each round rekeys the live stream (~1.9 s blackout)"
+fi
+
 # resume numbering so a second invocation continues the series rather than
 # restarting at 1 and making the rolling stats nonsense
 if [ -f "$HISTORY" ]; then START=$(( $(wc -l < "$HISTORY") + 1 )); else START=1; fi
@@ -117,6 +135,10 @@ run_one() {
     else
         a_args="--demo-seed $rseed --bits $BITS"
         b_args="--demo-seed $rseed --bits $BITS --demo-bdr $BDR"
+    fi
+    if [ "$ROTATE_VIDEO" = "1" ]; then
+        a_args="$a_args --srtp-out $DGX_DEMO/srtp_key.bin --rotate-pid $DGX_DEMO/receiver.pid"
+        b_args="$b_args --srtp-out $UE_DEMO/srtp_key.bin --rotate-pid $UE_DEMO/sender.pid"
     fi
 
     rm -f "$ALICE_EVENTS"

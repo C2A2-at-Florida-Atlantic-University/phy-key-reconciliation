@@ -26,7 +26,9 @@ BROWSER_URL="${BROWSER_URL:-http://192.168.1.100:8080/conference.html}"
 API="${API:-http://127.0.0.1:9997}"
 BITS="${BITS:-512}"
 BDR="${BDR:-0.03}"
-BITRATE="${BITRATE:-800}"   # UL has carried 1378 kbit/s; keep headroom
+BITRATE="${BITRATE:-800}"
+BADKEY_HOLD="${BADKEY_HOLD:-20}"   # long enough to actually watch it fail
+FAIL_BDR="${FAIL_BDR:-0.15}"      # well past T=31 for RS(127,64) at Z=8   # UL has carried 1378 kbit/s; keep headroom
 PY="${PY:-/home/caai/sionna-rk/env/bin/python}"
 [ -x "$PY" ] || PY=python3
 
@@ -82,7 +84,7 @@ reconcile() {
     done
     [ "$ok" = "1" ] || { red "  Alice failed to listen:"; sed 's/^/    /' /tmp/launch_alice.log; kill $apid 2>/dev/null; return 1; }
 
-    ssh -o BatchMode=yes "$UE_HOST" \
+    ssh -n -o BatchMode=yes "$UE_HOST" \
         "cd ~/reconciliation_pipeline && python3 -u bob.py --host $ALICE_ADDR --port $PORT \
          --demo-seed $seed --bits $BITS --demo-bdr $BDR \
          --events /tmp/plkg_bob_events.jsonl --srtp-out $UE_DEMO/srtp_key.bin $b_extra" \
@@ -102,7 +104,7 @@ reconcile() {
 
     local dh uh
     dh=$(sha256sum "$DGX_DEMO/srtp_key.bin" 2>/dev/null | cut -c1-16)
-    uh=$(ssh -o BatchMode=yes "$UE_HOST" "sha256sum $UE_DEMO/srtp_key.bin 2>/dev/null | cut -c1-16")
+    uh=$(ssh -n -o BatchMode=yes "$UE_HOST" "sha256sum $UE_DEMO/srtp_key.bin 2>/dev/null | cut -c1-16")
     if [ "$dh" = "$uh" ] && [ -n "$dh" ]; then
         grn "  keys match: $dh  (derived independently, never transmitted)"
         return 0
@@ -116,11 +118,14 @@ stop_demo() {
     # command line, so pkill would match and kill the shell running it
     for p in $(pgrep -f "gst_srtp_relay_rtsp[.]py" 2>/dev/null); do
         kill "$p" 2>/dev/null && dim "  relay pid $p stopped"; done
-    ssh -o BatchMode=yes "$UE_HOST" \
+    ssh -n -o BatchMode=yes "$UE_HOST" \
         'for p in $(pgrep -f "gst_srtp_sender[.]py"); do kill $p 2>/dev/null && echo "  sender pid $p stopped"; done' 2>/dev/null
     for p in $(pgrep -f "alice[.]py" 2>/dev/null); do
         kill "$p" 2>/dev/null && dim "  orphan alice pid $p stopped"; done
+    rm -f "$DGX_DEMO/receiver.pid"
+    ssh -n -o BatchMode=yes "$UE_HOST" "rm -f $UE_DEMO/sender.pid" 2>/dev/null
     sleep 1
+    dim "  pid files cleared"
     dim "  (5G stack left running)"
 }
 
@@ -130,12 +135,12 @@ status() {
     n=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -c '^oai-')
     [ "$n" -ge 5 ] && dim "  5G stack: $n containers up" || red "  5G stack: only $n containers -- start_system.sh x410"
     local ue
-    ue=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
+    ue=$(ssh -n -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
          'ip -4 -br addr show oaitun_ue1 2>/dev/null | awk "{print \$3}"' 2>/dev/null)
     [ -n "$ue" ] && dim "  UE attached: $ue" || red "  UE not attached"
     dim "  relay:  $(pgrep -cf 'gst_srtp_relay_rtsp[.]py' 2>/dev/null || echo 0) process"
-    dim "  sender: $(ssh -o BatchMode=yes "$UE_HOST" 'pgrep -cf "gst_srtp_sender[.]py"' 2>/dev/null || echo 0) process"
-    dim "  keys:   dgx $(sha256sum "$DGX_DEMO/srtp_key.bin" 2>/dev/null | cut -c1-16)  ue $(ssh -o BatchMode=yes "$UE_HOST" "sha256sum $UE_DEMO/srtp_key.bin 2>/dev/null | cut -c1-16")"
+    dim "  sender: $(ssh -n -o BatchMode=yes "$UE_HOST" 'pgrep -cf "gst_srtp_sender[.]py"' 2>/dev/null || echo 0) process"
+    dim "  keys:   dgx $(sha256sum "$DGX_DEMO/srtp_key.bin" 2>/dev/null | cut -c1-16)  ue $(ssh -n -o BatchMode=yes "$UE_HOST" "sha256sum $UE_DEMO/srtp_key.bin 2>/dev/null | cut -c1-16")"
     dim "  path:   $(path_state)"
     local kb; kb=$(bitrate 4)
     if [ "$kb" -gt 100 ]; then grn "  video:  $kb kbit/s FLOWING"
@@ -150,6 +155,24 @@ case "${1:-}" in
         [ -f "$DGX_DEMO/receiver.pid" ] || { red "  relay not running"; exit 1; }
         reconcile "$(new_seed)" rotate || exit 1
         sleep 4
+        # Verify the relay actually picked up the new key. It can miss a
+        # SIGUSR1 (stale pid file, or a signal arriving mid-restart), after
+        # which it authenticates nothing and the stream dies silently -- the
+        # relay log still says "pipeline PLAYING". Re-signal until it agrees.
+        want=$(xxd -p -l4 "$DGX_DEMO/srtp_key.bin" 2>/dev/null)
+        for attempt in 1 2 3; do
+            got=$(grep -o "] key: [0-9a-f]*" /tmp/relay.log 2>/dev/null | tail -1 | awk "{print \$3}")
+            [ "$got" = "$want" ] && break
+            yel "  relay still on $got, want $want -- re-signalling (attempt $attempt)"
+            if [ -f "$DGX_DEMO/receiver.pid" ] && kill -0 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null; then
+                kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
+            else
+                red "  receiver.pid is stale -- the relay cannot be signalled at all"
+                red "  run ./launch_demo.sh to restart it cleanly"
+                break
+            fi
+            sleep 5
+        done
         kb=$(bitrate 4)
         [ "$kb" -gt 100 ] && grn "  video back: $kb kbit/s" || red "  video has not returned ($kb kbit/s)"
         dim "  browser may need a moment to re-attach"
@@ -157,17 +180,38 @@ case "${1:-}" in
     --bad-key)
         hdr "negative test: injecting a WRONG key into the relay"
         cp "$DGX_DEMO/srtp_key.bin" /tmp/good_key.bin
+        GOOD=$(xxd -p -l4 /tmp/good_key.bin)
         "$PY" -c "import os;open('$DGX_DEMO/srtp_key.bin','wb').write(os.urandom(46))"
+        BAD=$(xxd -p -l4 "$DGX_DEMO/srtp_key.bin")
+        # leave a breadcrumb the dashboard can read, so the injected key is
+        # visible for comparison rather than vanishing when it is restored
+        printf '{"good":"%s","bad":"%s","t":%s}\n' "$GOOD" "$BAD" "$(date +%s)" \
+            > /tmp/plkg_badkey.json
+        grn "  correct key: $GOOD"
+        red "  injected:    $BAD   <-- wrong"
         kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
-        sleep 8
+        dim "  holding the wrong key for ${BADKEY_HOLD}s so the effect is visible…"
+        sleep "$BADKEY_HOLD"
         yel "  with the wrong key: $(path_state)"
         dim "  srtpdec authenticates zero packets, so no H264 track is ever published"
         dim "  note the relay still logs 'pipeline PLAYING' -- it cannot tell"
         cp /tmp/good_key.bin "$DGX_DEMO/srtp_key.bin"
         kill -USR1 "$(cat "$DGX_DEMO/receiver.pid")" 2>/dev/null
+        rm -f /tmp/plkg_badkey.json
         sleep 8
         kb=$(bitrate 4)
         [ "$kb" -gt 100 ] && grn "  key restored, video back: $kb kbit/s" || red "  did not recover ($kb kbit/s)"
+        exit 0 ;;
+    --fail-reconcile)
+        # Distinct from --bad-key. This runs a REAL exchange whose BDR exceeds
+        # the code radius, so RS genuinely cannot decode -- the reconciliation
+        # panel lights up with a failure. --bad-key, by contrast, reconciles
+        # fine and breaks only the video decryption.
+        hdr "forcing a reconciliation FAILURE (BDR $FAIL_BDR, past T)"
+        dim "  the key files are untouched -- this exercises RS, not the video"
+        BDR="$FAIL_BDR" reconcile "$(new_seed)" && \
+            yel "  unexpectedly succeeded -- raise --fail-bdr" || \
+            grn "  reconciliation failed as intended; see the anatomy panel"
         exit 0 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
 esac
@@ -183,7 +227,7 @@ ip -4 addr show oai-traffic 2>/dev/null | grep -q "$ALICE_ADDR" \
     || { red "  $ALICE_ADDR not on oai-traffic"; exit 1; }
 dim "  Alice address $ALICE_ADDR present"
 
-UE_IP=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
+UE_IP=$(ssh -n -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
         'ip -4 -br addr show oaitun_ue1 2>/dev/null | awk "{print \$3}"' 2>/dev/null)
 [ -n "$UE_IP" ] || { red "  UE not attached on $UE_HOST"
                      dim "  ~/Desktop/NR-UE-b210-band77-51prb.sh 001010000000001 36 3113EE5"; exit 1; }
@@ -191,7 +235,7 @@ dim "  UE attached: $UE_IP"
 
 # the parity must cross the AIR, not the LAN. If this route is wrong the demo
 # still "works" but proves nothing about the 5G link.
-VIA=$(ssh -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
+VIA=$(ssh -n -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
       "ip route get $ALICE_ADDR 2>/dev/null | head -1" 2>/dev/null)
 case "$VIA" in
     *oaitun_ue1*) dim "  UE reaches Alice over the 5G link" ;;
@@ -228,12 +272,12 @@ grep -q "pipeline PLAYING" /tmp/relay.log || { red "  relay failed:"; sed 's/^/ 
 sed 's/^/    /' /tmp/relay.log
 
 hdr "4/4  starting the sender (UE)"
-ssh -o BatchMode=yes "$UE_HOST" \
+ssh -n -o BatchMode=yes "$UE_HOST" \
     "rm -f /tmp/sender.log $UE_DEMO/sender.pid; cd \$HOME && \
      setsid nohup python3 -u gst_srtp_sender.py --host $ALICE_ADDR --encoder x264enc \
      --bitrate $BITRATE > /tmp/sender.log 2>&1 < /dev/null & disown" 2>/dev/null
 sleep 8
-ssh -o BatchMode=yes "$UE_HOST" 'tail -3 /tmp/sender.log' 2>/dev/null | sed 's/^/    /'
+ssh -n -o BatchMode=yes "$UE_HOST" 'tail -3 /tmp/sender.log' 2>/dev/null | sed 's/^/    /'
 
 hdr "verifying"
 KB=$(bitrate 5)
