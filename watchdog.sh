@@ -23,6 +23,11 @@
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Site config, if present. Keeps addresses and paths out of the code and out of
+# the repo (demo.env is gitignored). See demo.env.example.
+# shellcheck disable=SC1091
+[ -f ./demo.env ] && . ./demo.env
+
 UE_HOST="${UE_HOST:-192.168.1.52}"
 ALICE_ADDR="${ALICE_ADDR:-192.168.72.129}"
 DGX_DEMO="${DGX_DEMO:-/home/caai/sionna-rk/plkg_video_demo}"

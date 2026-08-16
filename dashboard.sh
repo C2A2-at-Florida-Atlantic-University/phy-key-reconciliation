@@ -13,6 +13,11 @@
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Site config, if present. Keeps addresses and paths out of the code and out of
+# the repo (demo.env is gitignored). See demo.env.example.
+# shellcheck disable=SC1091
+[ -f ./demo.env ] && . ./demo.env
+
 PORT="${PORT:-8778}"
 ALICE_EVENTS="${ALICE_EVENTS:-/tmp/plkg_alice_events.jsonl}"
 BOB_HOST="${BOB_HOST:-192.168.1.52}"

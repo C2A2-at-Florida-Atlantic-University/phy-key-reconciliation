@@ -16,6 +16,11 @@
 set -uo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Site config, if present. Keeps addresses and paths out of the code and out of
+# the repo (demo.env is gitignored). See demo.env.example.
+# shellcheck disable=SC1091
+[ -f ./demo.env ] && . ./demo.env
+
 UE_HOST="${UE_HOST:-192.168.1.52}"
 ALICE_ADDR="${ALICE_ADDR:-192.168.72.129}"     # DGX on oai-traffic; UE routes here over the air
 PORT="${PORT:-54321}"
@@ -258,7 +263,7 @@ esac
 hdr "preflight"
 n=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -c '^oai-')
 [ "$n" -ge 5 ] || { red "  5G stack not up ($n containers)"
-                    dim "  cd /home/caai/sionna-rk && ./scripts/start_system.sh x410"; exit 1; }
+                    dim "  cd ${STACK_DIR:-/home/caai/sionna-rk} && ${STACK_START:-./scripts/start_system.sh x410}"; exit 1; }
 dim "  5G stack up ($n containers)"
 
 ip -4 addr show oai-traffic 2>/dev/null | grep -q "$ALICE_ADDR" \
@@ -268,7 +273,7 @@ dim "  Alice address $ALICE_ADDR present"
 UE_IP=$(ssh -n -o ConnectTimeout=5 -o BatchMode=yes "$UE_HOST" \
         'ip -4 -br addr show oaitun_ue1 2>/dev/null | awk "{print \$3}"' 2>/dev/null)
 [ -n "$UE_IP" ] || { red "  UE not attached on $UE_HOST"
-                     dim "  ~/Desktop/NR-UE-b210-band77-51prb.sh 001010000000001 36 3113EE5"; exit 1; }
+                     dim "  ${UE_LAUNCH_HINT:-~/Desktop/NR-UE-b210-band77-51prb.sh 001010000000001 36 3113EE5}"; exit 1; }
 dim "  UE attached: $UE_IP"
 
 # the parity must cross the AIR, not the LAN. If this route is wrong the demo
@@ -281,7 +286,7 @@ case "$VIA" in
        red "  that is NOT the air interface -- parity would cross the LAN" ;;
 esac
 
-CAP=$(head -1 /home/caai/sionna-rk/plugins/nr_pusch_capture/capture_config.txt 2>/dev/null)
+CAP=$(head -1 "${CAPTURE_CONFIG:-/home/caai/sionna-rk/plugins/nr_pusch_capture/capture_config.txt}" 2>/dev/null)
 DONE=$(docker logs oai-gnb 2>&1 | grep -oP "Captured \K[0-9]+" | tail -1)
 if [ -n "$CAP" ] && [ -n "$DONE" ] && [ "$CAP" -gt 0 ]; then
     PCT=$(( DONE * 100 / CAP ))
