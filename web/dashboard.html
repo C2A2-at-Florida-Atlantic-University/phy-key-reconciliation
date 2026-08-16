@@ -75,10 +75,10 @@
   .keyrow{margin-bottom:9px}
   .klbl{display:block;font:600 10px var(--mono);color:var(--dim);
         margin-bottom:3px;letter-spacing:.4px}
-  .b.one{background:var(--dim)}
-  .grid{display:grid;grid-template-columns:repeat(64,1fr);gap:2px;min-width:480px}
-  .b{aspect-ratio:1;border-radius:2px;background:var(--panel2);
-     transition:background .35s ease}
+  .b.one{background:#9fb4d4}
+  .grid{display:grid;grid-template-columns:repeat(64,1fr);gap:1px;min-width:480px}
+  .b{height:9px;border-radius:1px;background:#39415a;
+     transition:background .3s ease}
   .b.diff{background:var(--red)}
   .b.fixed{background:var(--green)}
   .legend{display:flex;gap:14px;margin-top:9px;font-size:11px;color:var(--dim);
@@ -171,8 +171,8 @@
           <div class="grid" id="gridB"></div></div>
       </div>
       <div class="legend">
-        <span><i class="sw" style="background:var(--panel2)"></i>0</span>
-        <span><i class="sw" style="background:var(--dim)"></i>1</span>
+        <span><i class="sw" style="background:#39415a"></i>bit = 0</span>
+        <span><i class="sw" style="background:#9fb4d4"></i>bit = 1</span>
         <span><i class="sw" style="background:var(--red)"></i>differs from Alice</span>
         <span><i class="sw" style="background:var(--green)"></i>corrected to match</span>
         <span class="toggle">

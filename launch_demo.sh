@@ -28,7 +28,8 @@ BITS="${BITS:-512}"
 BDR="${BDR:-0.03}"
 BITRATE="${BITRATE:-800}"
 BADKEY_HOLD="${BADKEY_HOLD:-20}"   # long enough to actually watch it fail
-FAIL_BDR="${FAIL_BDR:-0.15}"      # well past T=31 for RS(127,64) at Z=8   # UL has carried 1378 kbit/s; keep headroom
+FAIL_BDR="${FAIL_BDR:-0.15}"      # well past T=31 for RS(127,64) at Z=8
+HISTORY="${HISTORY:-/tmp/plkg_history.jsonl}"   # UL has carried 1378 kbit/s; keep headroom
 PY="${PY:-/home/caai/sionna-rk/env/bin/python}"
 [ -x "$PY" ] || PY=python3
 
@@ -173,6 +174,15 @@ case "${1:-}" in
             fi
             sleep 5
         done
+        # record the exchange so the rolling panel advances. Without this a
+        # rotation driven from the dashboard is invisible to the RR statistics,
+        # and the panel sits on whatever run_exchange.sh last wrote.
+        scp -q -o ConnectTimeout=5 -o BatchMode=yes \
+            "$UE_HOST:/tmp/plkg_bob_events.jsonl" /tmp/plkg_bob_events_driver.jsonl 2>/dev/null
+        NEXT=$(( $( [ -f "$HISTORY" ] && wc -l < "$HISTORY" || echo 0 ) + 1 ))
+        "$PY" record_exchange.py --alice /tmp/plkg_alice_events.jsonl \
+              --bob /tmp/plkg_bob_events_driver.jsonl \
+              --history "$HISTORY" --exchange "$NEXT" 2>/dev/null | sed 's/^/  /'
         kb=$(bitrate 4)
         [ "$kb" -gt 100 ] && grn "  video back: $kb kbit/s" || red "  video has not returned ($kb kbit/s)"
         dim "  browser may need a moment to re-attach"
@@ -212,6 +222,12 @@ case "${1:-}" in
         BDR="$FAIL_BDR" reconcile "$(new_seed)" && \
             yel "  unexpectedly succeeded -- raise --fail-bdr" || \
             grn "  reconciliation failed as intended; see the anatomy panel"
+        scp -q -o ConnectTimeout=5 -o BatchMode=yes \
+            "$UE_HOST:/tmp/plkg_bob_events.jsonl" /tmp/plkg_bob_events_driver.jsonl 2>/dev/null
+        NEXT=$(( $( [ -f "$HISTORY" ] && wc -l < "$HISTORY" || echo 0 ) + 1 ))
+        "$PY" record_exchange.py --alice /tmp/plkg_alice_events.jsonl \
+              --bob /tmp/plkg_bob_events_driver.jsonl \
+              --history "$HISTORY" --exchange "$NEXT" 2>/dev/null | sed 's/^/  /'
         exit 0 ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
 esac
